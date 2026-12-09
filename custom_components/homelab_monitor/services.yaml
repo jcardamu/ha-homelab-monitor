@@ -1,0 +1,127 @@
+refresh_telemetry:
+  name: Refresh telemetry
+  description: Force an immediate collection cycle on the Homelab Monitor backend and update all entities.
+  fields:
+    entry_id:
+      name: Integration entry ID
+      description: Optional config entry ID when multiple servers are configured.
+      selector:
+        text:
+
+docker_action:
+  name: Docker container action
+  description: Start, stop, or restart a Docker container via the Homelab Monitor backend.
+  fields:
+    container_id:
+      name: Container name or ID
+      description: Name or short ID of the target Docker container (e.g., jellyfin).
+      required: true
+      example: "jellyfin"
+      selector:
+        text:
+    action:
+      name: Action
+      description: Power operation to execute on the container.
+      required: true
+      default: "restart"
+      selector:
+        select:
+          options:
+            - label: Start
+              value: start
+            - label: Restart
+              value: restart
+            - label: Stop
+              value: stop
+    entry_id:
+      name: Integration entry ID
+      description: Optional config entry ID when multiple servers are configured.
+      selector:
+        text:
+
+proxmox_action:
+  name: Proxmox VM/LXC action
+  description: Start, shutdown, force stop, or reboot a Proxmox QEMU VM or LXC container.
+  fields:
+    node:
+      name: Proxmox node
+      description: Node name in Proxmox VE (e.g., proxmox2).
+      required: true
+      example: "proxmox2"
+      selector:
+        text:
+    guest_type:
+      name: Guest type
+      description: Whether the target is a QEMU virtual machine or an LXC container.
+      required: true
+      default: "lxc"
+      selector:
+        select:
+          options:
+            - label: QEMU VM
+              value: qemu
+            - label: LXC Container
+              value: lxc
+    vmid:
+      name: VMID
+      description: Numeric VMID in Proxmox VE (e.g., 221).
+      required: true
+      example: 221
+      selector:
+        number:
+          min: 1
+          max: 999999999
+          mode: box
+    action:
+      name: Action
+      description: Power action to execute on the guest.
+      required: true
+      default: "reboot"
+      selector:
+        select:
+          options:
+            - label: Start
+              value: start
+            - label: Reboot
+              value: reboot
+            - label: Shutdown (graceful)
+              value: shutdown
+            - label: Stop (force)
+              value: stop
+    entry_id:
+      name: Integration entry ID
+      description: Optional config entry ID when multiple servers are configured.
+      selector:
+        text:
+
+wake_on_lan:
+  name: Wake-on-LAN
+  description: Send a Wake-on-LAN magic packet from the Homelab Monitor backend to wake a physical server.
+  fields:
+    mac_address:
+      name: MAC address
+      description: Target network interface MAC address (AA:BB:CC:DD:EE:FF).
+      required: true
+      example: "AA:BB:CC:DD:EE:FF"
+      selector:
+        text:
+    broadcast:
+      name: Broadcast address
+      description: Broadcast IP address for the UDP magic packet.
+      default: "255.255.255.255"
+      selector:
+        text:
+    port:
+      name: UDP port
+      description: UDP port for Wake-on-LAN (typically 9 or 7).
+      default: 9
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+    entry_id:
+      name: Integration entry ID
+      description: Optional config entry ID when multiple servers are configured.
+      selector:
+        text:

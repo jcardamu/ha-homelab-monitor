@@ -1,0 +1,107 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Homelab Proxmox & Docker Monitor",
+        "description": "Enter the URL and API Key of your Homelab Monitor backend.",
+        "data": {
+          "url": "Backend URL",
+          "api_key": "API Key (Bearer token)",
+          "verify_ssl": "Verify SSL certificate",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "url": "Example: http://192.168.1.220:8080 or https://monitor.homelab.ts.net",
+          "api_key": "Configured in your backend .env / config.yaml",
+          "verify_ssl": "Disable only for self-signed HTTPS certificates on LAN/VPN",
+          "scan_interval": "How often Home Assistant polls the backend (5-300 s)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Homelab Monitor",
+        "description": "The API Key for {url} is no longer valid. Please enter a valid API Key.",
+        "data": {
+          "api_key": "New API Key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the backend. Check URL, network, and SSL setting.",
+      "invalid_auth": "Invalid or revoked API Key (HTTP 401/403).",
+      "invalid_url": "Invalid URL. Must start with http:// or https://.",
+      "unknown": "Unexpected error while validating connection."
+    },
+    "abort": {
+      "already_configured": "This Homelab Monitor instance is already configured.",
+      "reauth_successful": "Re-authentication succeeded."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Homelab Monitor Options",
+        "description": "Adjust polling interval, SSL verification, control buttons, and event bus alerts.",
+        "data": {
+          "scan_interval": "Polling interval (seconds)",
+          "verify_ssl": "Verify SSL certificate",
+          "enable_actions": "Enable control actions (Start/Stop/Restart buttons & services)",
+          "fire_alert_events": "Fire Home Assistant events on critical/warning alerts"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "host_cpu_usage": { "name": "CPU usage" },
+      "host_load_1m": { "name": "Load average (1m)" },
+      "host_load_5m": { "name": "Load average (5m)" },
+      "host_load_15m": { "name": "Load average (15m)" },
+      "host_cpu_frequency": { "name": "CPU frequency" },
+      "host_ram_usage": { "name": "RAM usage" },
+      "host_ram_used": { "name": "RAM used" },
+      "host_ram_available": { "name": "RAM available" },
+      "host_swap_usage": { "name": "Swap usage" },
+      "host_net_rx": { "name": "Network download" },
+      "host_net_tx": { "name": "Network upload" },
+      "host_disk_read": { "name": "Disk read rate" },
+      "host_disk_write": { "name": "Disk write rate" },
+      "host_uptime": { "name": "Uptime" },
+      "host_active_alerts": { "name": "Active alerts" },
+      "host_cpu_temp": { "name": "CPU temperature" },
+      "node_cpu_usage": { "name": "CPU usage" },
+      "node_ram_usage": { "name": "RAM usage" },
+      "node_ram_used": { "name": "RAM used" },
+      "node_load_1m": { "name": "Load average (1m)" },
+      "node_uptime": { "name": "Uptime" },
+      "guest_cpu_usage": { "name": "CPU usage" },
+      "guest_ram_usage": { "name": "RAM usage" },
+      "guest_ram_used": { "name": "RAM used" },
+      "guest_disk_usage": { "name": "Disk usage" },
+      "guest_uptime": { "name": "Uptime" },
+      "guest_net_in": { "name": "Network in" },
+      "guest_net_out": { "name": "Network out" },
+      "docker_cpu_usage": { "name": "CPU usage" },
+      "docker_ram_used": { "name": "RAM used" },
+      "docker_ram_usage": { "name": "RAM usage" },
+      "docker_uptime": { "name": "Uptime" },
+      "docker_health": { "name": "Healthcheck" }
+    },
+    "binary_sensor": {
+      "host_health_problem": { "name": "System health" },
+      "host_temp_problem": { "name": "Temperature alert" },
+      "node_online": { "name": "Online" },
+      "guest_running": { "name": "Running" },
+      "docker_running": { "name": "Running" },
+      "docker_problem": { "name": "Health problem" }
+    },
+    "button": {
+      "host_refresh": { "name": "Refresh telemetry" },
+      "guest_start": { "name": "Start" },
+      "guest_reboot": { "name": "Reboot" },
+      "guest_shutdown": { "name": "Shutdown" },
+      "docker_start": { "name": "Start" },
+      "docker_restart": { "name": "Restart" },
+      "docker_stop": { "name": "Stop" }
+    }
+  }
+}

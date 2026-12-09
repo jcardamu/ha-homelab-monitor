@@ -1,0 +1,73 @@
+name: Validate Home Assistant Integration (Hassfest & HACS)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  hassfest:
+    name: Home Assistant Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Hassfest validation
+        uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run HACS validation
+        uses: hacs/action@main
+        with:
+          category: integration
+
+  syntax-and-schema:
+    name: Python Syntax & Translation Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python sources and validate JSON schemas
+        run: |
+          python -m compileall -q custom_components/homelab_monitor
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+
+          base = Path("custom_components/homelab_monitor")
+          manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+          assert manifest["domain"] == "homelab_monitor"
+          assert manifest["config_flow"] is True
+          assert manifest["iot_class"] == "local_polling"
+
+          strings = json.loads((base / "strings.json").read_text(encoding="utf-8"))
+          en = json.loads((base / "translations/en.json").read_text(encoding="utf-8"))
+          es = json.loads((base / "translations/es.json").read_text(encoding="utf-8"))
+
+          def keys_tree(obj, prefix=""):
+              out = set()
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      p = f"{prefix}.{k}" if prefix else k
+                      out.add(p)
+                      out |= keys_tree(v, p)
+              return out
+
+          assert keys_tree(strings) == keys_tree(en), "en.json keys mismatch strings.json"
+          assert keys_tree(strings) == keys_tree(es), "es.json keys mismatch strings.json"
+          print("All manifest and translation parity checks passed!")
+          EOF

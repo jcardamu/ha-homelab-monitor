@@ -1,0 +1,107 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Conectar Homelab Proxmox & Docker Monitor",
+        "description": "Introduce la URL y la API Key de tu backend de monitorización.",
+        "data": {
+          "url": "URL del servidor backend",
+          "api_key": "API Key (token Bearer)",
+          "verify_ssl": "Verificar certificado SSL",
+          "scan_interval": "Intervalo de actualización (segundos)"
+        },
+        "data_description": {
+          "url": "Ejemplo: http://192.168.1.220:8080 o https://monitor.homelab.ts.net",
+          "api_key": "Configurada en tu .env / config.yaml del backend",
+          "verify_ssl": "Desactívalo solo si usas certificados HTTPS autofirmados en LAN/VPN",
+          "scan_interval": "Cada cuántos segundos consulta Home Assistant al backend (5-300 s)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-autenticar Homelab Monitor",
+        "description": "La API Key para {url} ya no es válida. Introduce una nueva API Key activa.",
+        "data": {
+          "api_key": "Nueva API Key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No se pudo conectar con el backend. Revisa URL, red y opción SSL.",
+      "invalid_auth": "API Key inválida o revocada (HTTP 401/403).",
+      "invalid_url": "URL no válida. Debe empezar por http:// o https://.",
+      "unknown": "Error inesperado al validar la conexión."
+    },
+    "abort": {
+      "already_configured": "Esta instancia de Homelab Monitor ya está configurada.",
+      "reauth_successful": "Re-autenticación completada correctamente."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opciones de Homelab Monitor",
+        "description": "Ajusta el intervalo de refresco, verificación SSL, botones de control y eventos de alerta.",
+        "data": {
+          "scan_interval": "Intervalo de actualización (segundos)",
+          "verify_ssl": "Verificar certificado SSL",
+          "enable_actions": "Habilitar acciones de control (botones Iniciar/Detener/Reiniciar y servicios)",
+          "fire_alert_events": "Disparar eventos en Home Assistant ante alertas críticas o de advertencia"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "host_cpu_usage": { "name": "Uso de CPU" },
+      "host_load_1m": { "name": "Carga promedio (1m)" },
+      "host_load_5m": { "name": "Carga promedio (5m)" },
+      "host_load_15m": { "name": "Carga promedio (15m)" },
+      "host_cpu_frequency": { "name": "Frecuencia de CPU" },
+      "host_ram_usage": { "name": "Uso de RAM" },
+      "host_ram_used": { "name": "RAM usada" },
+      "host_ram_available": { "name": "RAM disponible" },
+      "host_swap_usage": { "name": "Uso de Swap" },
+      "host_net_rx": { "name": "Red descarga" },
+      "host_net_tx": { "name": "Red subida" },
+      "host_disk_read": { "name": "Disco lectura" },
+      "host_disk_write": { "name": "Disco escritura" },
+      "host_uptime": { "name": "Tiempo encendido" },
+      "host_active_alerts": { "name": "Alertas activas" },
+      "host_cpu_temp": { "name": "Temperatura CPU" },
+      "node_cpu_usage": { "name": "Uso de CPU" },
+      "node_ram_usage": { "name": "Uso de RAM" },
+      "node_ram_used": { "name": "RAM usada" },
+      "node_load_1m": { "name": "Carga promedio (1m)" },
+      "node_uptime": { "name": "Tiempo encendido" },
+      "guest_cpu_usage": { "name": "Uso de CPU" },
+      "guest_ram_usage": { "name": "Uso de RAM" },
+      "guest_ram_used": { "name": "RAM usada" },
+      "guest_disk_usage": { "name": "Uso de disco" },
+      "guest_uptime": { "name": "Tiempo encendido" },
+      "guest_net_in": { "name": "Red entrada" },
+      "guest_net_out": { "name": "Red salida" },
+      "docker_cpu_usage": { "name": "Uso de CPU" },
+      "docker_ram_used": { "name": "RAM usada" },
+      "docker_ram_usage": { "name": "Uso de RAM" },
+      "docker_uptime": { "name": "Tiempo encendido" },
+      "docker_health": { "name": "Estado de salud" }
+    },
+    "binary_sensor": {
+      "host_health_problem": { "name": "Salud del sistema" },
+      "host_temp_problem": { "name": "Alerta de temperatura" },
+      "node_online": { "name": "En línea" },
+      "guest_running": { "name": "En ejecución" },
+      "docker_running": { "name": "En ejecución" },
+      "docker_problem": { "name": "Problema de salud" }
+    },
+    "button": {
+      "host_refresh": { "name": "Refrescar telemetría" },
+      "guest_start": { "name": "Iniciar" },
+      "guest_reboot": { "name": "Reiniciar" },
+      "guest_shutdown": { "name": "Apagar" },
+      "docker_start": { "name": "Iniciar" },
+      "docker_restart": { "name": "Reiniciar" },
+      "docker_stop": { "name": "Detener" }
+    }
+  }
+}

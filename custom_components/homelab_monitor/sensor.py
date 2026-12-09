@@ -1,0 +1,918 @@
+"""Sensor platform for Homelab Proxmox & Docker Monitor."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import (
+    PERCENTAGE,
+    REVOLUTIONS_PER_MINUTE,
+    EntityCategory,
+    UnitOfDataRate,
+    UnitOfFrequency,
+    UnitOfInformation,
+    UnitOfTemperature,
+    UnitOfTime,
+)
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import HomelabMonitorCoordinator, HomelabMonitorEntity, slug_key
+
+BYTES_PER_GIB = 1024.0**3
+BYTES_PER_MIB = 1024.0**2
+
+
+def _round_or_none(val: Any, digits: int = 2) -> float | None:
+    if val is None:
+        return None
+    try:
+        return round(float(val), digits)
+    except (ValueError, TypeError):
+        return None
+
+
+def _bytes_to_gib(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        return round(float(val) / BYTES_PER_GIB, 2)
+    except (ValueError, TypeError):
+        return None
+
+
+def _bytes_to_mib(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        return round(float(val) / BYTES_PER_MIB, 1)
+    except (ValueError, TypeError):
+        return None
+
+
+def _find_node(data: dict[str, Any], node_name: str) -> dict[str, Any] | None:
+    for node in (data.get("proxmox") or {}).get("nodes") or []:
+        if isinstance(node, dict) and node.get("node") == node_name:
+            return node
+    return None
+
+
+def _find_storage(
+    data: dict[str, Any], node_name: str, storage_name: str
+) -> dict[str, Any] | None:
+    node = _find_node(data, node_name)
+    if not node:
+        return None
+    for st in node.get("storages") or []:
+        if isinstance(st, dict) and st.get("storage") == storage_name:
+            return st
+    return None
+
+
+def _find_guest(
+    data: dict[str, Any], node_name: str, guest_type: str, vmid: int
+) -> dict[str, Any] | None:
+    for g in (data.get("proxmox") or {}).get("guests") or []:
+        if (
+            isinstance(g, dict)
+            and g.get("node") == node_name
+            and g.get("type") == guest_type
+            and int(g.get("vmid", -1)) == vmid
+        ):
+            return g
+    return None
+
+
+def _find_container(data: dict[str, Any], container_name: str) -> dict[str, Any] | None:
+    for c in (data.get("docker") or {}).get("containers") or []:
+        if isinstance(c, dict) and c.get("name") == container_name:
+            return c
+    return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class HostSensorDescription(SensorEntityDescription):
+    """Describes a Host-level sensor."""
+
+    value_fn: Callable[[dict[str, Any]], Any]
+    attrs_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+
+HOST_SENSORS: tuple[HostSensorDescription, ...] = (
+    HostSensorDescription(
+        key="cpu_usage",
+        translation_key="host_cpu_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:cpu-64-bit",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("cpu") or {}).get("usage_percent"), 1),
+        attrs_fn=lambda d: {
+            "model": ((d.get("host") or {}).get("cpu") or {}).get("model"),
+            "physical_cores": ((d.get("host") or {}).get("cpu") or {}).get("physical_cores"),
+            "logical_cores": ((d.get("host") or {}).get("cpu") or {}).get("logical_cores"),
+        },
+    ),
+    HostSensorDescription(
+        key="cpu_load_1m",
+        translation_key="host_load_1m",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:gauge",
+        suggested_display_precision=2,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("cpu") or {}).get("load_1m"), 2),
+    ),
+    HostSensorDescription(
+        key="cpu_load_5m",
+        translation_key="host_load_5m",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:gauge",
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("cpu") or {}).get("load_5m"), 2),
+    ),
+    HostSensorDescription(
+        key="cpu_load_15m",
+        translation_key="host_load_15m",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:gauge",
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("cpu") or {}).get("load_15m"), 2),
+    ),
+    HostSensorDescription(
+        key="cpu_frequency",
+        translation_key="host_cpu_frequency",
+        device_class=SensorDeviceClass.FREQUENCY,
+        native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:sine-wave",
+        suggested_display_precision=0,
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("cpu") or {}).get("freq_current_mhz"), 1),
+    ),
+    HostSensorDescription(
+        key="ram_usage",
+        translation_key="host_ram_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("memory") or {}).get("usage_percent"), 1),
+        attrs_fn=lambda d: {
+            "total_gib": _bytes_to_gib(((d.get("host") or {}).get("memory") or {}).get("total_bytes")),
+            "used_gib": _bytes_to_gib(((d.get("host") or {}).get("memory") or {}).get("used_bytes")),
+            "available_gib": _bytes_to_gib(((d.get("host") or {}).get("memory") or {}).get("available_bytes")),
+        },
+    ),
+    HostSensorDescription(
+        key="ram_used",
+        translation_key="host_ram_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=2,
+        value_fn=lambda d: _bytes_to_gib(((d.get("host") or {}).get("memory") or {}).get("used_bytes")),
+    ),
+    HostSensorDescription(
+        key="ram_available",
+        translation_key="host_ram_available",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: _bytes_to_gib(((d.get("host") or {}).get("memory") or {}).get("available_bytes")),
+    ),
+    HostSensorDescription(
+        key="swap_usage",
+        translation_key="host_swap_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:swap-horizontal-bold",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("host") or {}).get("memory") or {}).get("swap_usage_percent"), 1),
+    ),
+    HostSensorDescription(
+        key="net_rx_rate",
+        translation_key="host_net_rx",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABYTES_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:download-network",
+        suggested_display_precision=2,
+        value_fn=lambda d: ((d.get("host") or {}).get("network") or {}).get("total_rx_bytes_per_sec"),
+    ),
+    HostSensorDescription(
+        key="net_tx_rate",
+        translation_key="host_net_tx",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABYTES_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:upload-network",
+        suggested_display_precision=2,
+        value_fn=lambda d: ((d.get("host") or {}).get("network") or {}).get("total_tx_bytes_per_sec"),
+    ),
+    HostSensorDescription(
+        key="disk_read_rate",
+        translation_key="host_disk_read",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABYTES_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=2,
+        value_fn=lambda d: (((d.get("host") or {}).get("disks") or {}).get("io") or {}).get("read_bytes_per_sec"),
+    ),
+    HostSensorDescription(
+        key="disk_write_rate",
+        translation_key="host_disk_write",
+        device_class=SensorDeviceClass.DATA_RATE,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=UnitOfDataRate.MEGABYTES_PER_SECOND,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=2,
+        value_fn=lambda d: (((d.get("host") or {}).get("disks") or {}).get("io") or {}).get("write_bytes_per_sec"),
+    ),
+    HostSensorDescription(
+        key="uptime",
+        translation_key="host_uptime",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:clock-outline",
+        value_fn=lambda d: (d.get("host") or {}).get("uptime_seconds"),
+    ),
+    HostSensorDescription(
+        key="active_alerts",
+        translation_key="host_active_alerts",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:alert-circle-outline",
+        value_fn=lambda d: (d.get("alerts") or {}).get("active_count", 0),
+        attrs_fn=lambda d: {
+            "critical_count": (d.get("alerts") or {}).get("critical_count", 0),
+            "warning_count": (d.get("alerts") or {}).get("warning_count", 0),
+            "alerts": [
+                a.get("title")
+                for a in ((d.get("alerts") or {}).get("active") or [])
+                if isinstance(a, dict)
+            ],
+        },
+    ),
+    HostSensorDescription(
+        key="cpu_max_temp",
+        translation_key="host_cpu_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:thermometer",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("hardware") or {}).get("summary") or {}).get("cpu_temp_celsius"), 1),
+        attrs_fn=lambda d: {
+            "max_temp_celsius": ((d.get("hardware") or {}).get("summary") or {}).get("max_temp_celsius"),
+            "overall_status": ((d.get("hardware") or {}).get("summary") or {}).get("overall_status"),
+        },
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up Homelab Monitor sensors with dynamic discovery for nodes, VMs, LXCs, and Docker."""
+    coordinator: HomelabMonitorCoordinator = hass.data[DOMAIN][entry.entry_id]
+    known_ids: set[str] = set()
+
+    @callback
+    def _async_discover_entities() -> None:
+        data = coordinator.data or {}
+        new_entities: list[SensorEntity] = []
+        entry_id = entry.entry_id
+
+        # 1. Static Host sensors
+        for desc in HOST_SENSORS:
+            uid = f"{entry_id}_host_{desc.key}"
+            if uid not in known_ids:
+                known_ids.add(uid)
+                new_entities.append(HostStaticSensor(coordinator, uid, desc))
+
+        # 2. Granular Per-Core CPU sensors (disabled by default to protect Recorder DB)
+        per_core = ((data.get("host") or {}).get("cpu") or {}).get("per_core_percent") or []
+        for idx in range(len(per_core)):
+            uid = f"{entry_id}_host_cpu_core_{idx}"
+            if uid not in known_ids:
+                known_ids.add(uid)
+                new_entities.append(HostCpuCoreSensor(coordinator, uid, idx))
+
+        # 3. Monitored Host disk partitions
+        for part in ((data.get("host") or {}).get("disks") or {}).get("partitions") or []:
+            if not isinstance(part, dict) or not part.get("mountpoint"):
+                continue
+            mp = str(part["mountpoint"])
+            uid = f"{entry_id}_host_disk_{slug_key(mp)}"
+            if uid not in known_ids:
+                known_ids.add(uid)
+                new_entities.append(HostDiskPartitionSensor(coordinator, uid, mp))
+
+        # 4. Individual Hardware temperature & fan sensors
+        for sensor in (data.get("hardware") or {}).get("temperatures") or []:
+            if not isinstance(sensor, dict) or not sensor.get("id"):
+                continue
+            sid = str(sensor["id"])
+            uid = f"{entry_id}_hw_temp_{slug_key(sid)}"
+            if uid not in known_ids:
+                known_ids.add(uid)
+                new_entities.append(
+                    HardwareTempSensor(
+                        coordinator,
+                        uid,
+                        sid,
+                        str(sensor.get("label") or sid),
+                        str(sensor.get("category") or "other"),
+                    )
+                )
+
+        for fan in (data.get("hardware") or {}).get("fans") or []:
+            if not isinstance(fan, dict) or not fan.get("id"):
+                continue
+            fid = str(fan["id"])
+            uid = f"{entry_id}_hw_fan_{slug_key(fid)}"
+            if uid not in known_ids:
+                known_ids.add(uid)
+                new_entities.append(
+                    HardwareFanSensor(
+                        coordinator, uid, fid, str(fan.get("label") or fid)
+                    )
+                )
+
+        # 5. Proxmox Nodes + Storages
+        for node in (data.get("proxmox") or {}).get("nodes") or []:
+            if not isinstance(node, dict) or not node.get("node"):
+                continue
+            node_name = str(node["node"])
+            for metric_key in ("cpu", "ram_usage", "ram_used", "load_1m", "uptime"):
+                uid = f"{entry_id}_pve_node_{slug_key(node_name)}_{metric_key}"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(
+                        ProxmoxNodeSensor(coordinator, uid, node, metric_key)
+                    )
+            for st in node.get("storages") or []:
+                if not isinstance(st, dict) or not st.get("storage"):
+                    continue
+                st_name = str(st["storage"])
+                uid = f"{entry_id}_pve_node_{slug_key(node_name)}_st_{slug_key(st_name)}"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(
+                        ProxmoxStorageSensor(coordinator, uid, node, st_name)
+                    )
+
+        # 6. Proxmox QEMU VMs & LXC Containers
+        for guest in (data.get("proxmox") or {}).get("guests") or []:
+            if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
+                continue
+            node_name = str(guest["node"])
+            gtype = str(guest.get("type", "qemu")).lower()
+            vmid = int(guest["vmid"])
+            for metric_key in ("cpu", "ram_usage", "ram_used", "disk_usage", "uptime", "net_in", "net_out"):
+                uid = f"{entry_id}_pve_guest_{slug_key(node_name)}_{gtype}_{vmid}_{metric_key}"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(
+                        ProxmoxGuestSensor(coordinator, uid, guest, metric_key)
+                    )
+
+        # 7. Docker Containers
+        for container in (data.get("docker") or {}).get("containers") or []:
+            if not isinstance(container, dict) or not container.get("name"):
+                continue
+            cname = str(container["name"])
+            for metric_key in ("cpu", "ram_used", "ram_usage", "uptime", "health"):
+                uid = f"{entry_id}_docker_{slug_key(cname)}_{metric_key}"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(
+                        DockerContainerSensor(coordinator, uid, container, metric_key)
+                    )
+
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _async_discover_entities()
+    entry.async_on_unload(coordinator.async_add_listener(_async_discover_entities))
+
+
+class HostStaticSensor(HomelabMonitorEntity, SensorEntity):
+    """Host-level numeric sensor driven by HostSensorDescription."""
+
+    entity_description: HostSensorDescription
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        description: HostSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_host_device_info())
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        return self.entity_description.value_fn(self.coordinator.data or {})
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.attrs_fn is None:
+            return None
+        return self.entity_description.attrs_fn(self.coordinator.data or {})
+
+
+class HostCpuCoreSensor(HomelabMonitorEntity, SensorEntity):
+    """Individual CPU core utilization (disabled by default to keep Recorder slim)."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:cpu-64-bit"
+    _attr_suggested_display_precision = 1
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        core_index: int,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_host_device_info())
+        self._core_index = core_index
+        self._attr_name = f"CPU Core {core_index}"
+
+    @property
+    def native_value(self) -> float | None:
+        cores = ((self.coordinator.data or {}).get("host") or {}).get("cpu", {}).get("per_core_percent") or []
+        if 0 <= self._core_index < len(cores):
+            return _round_or_none(cores[self._core_index], 1)
+        return None
+
+
+class HostDiskPartitionSensor(HomelabMonitorEntity, SensorEntity):
+    """Host disk partition usage percentage."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:harddisk"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        mountpoint: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_host_device_info())
+        self._mountpoint = mountpoint
+        label = "Root (/)" if mountpoint == "/" else mountpoint
+        self._attr_name = f"Disk {label}"
+
+    def _find_part(self) -> dict[str, Any] | None:
+        parts = (((self.coordinator.data or {}).get("host") or {}).get("disks") or {}).get("partitions") or []
+        for p in parts:
+            if isinstance(p, dict) and p.get("mountpoint") == self._mountpoint:
+                return p
+        return None
+
+    @property
+    def native_value(self) -> float | None:
+        part = self._find_part()
+        return _round_or_none(part.get("usage_percent"), 1) if part else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        part = self._find_part()
+        if not part:
+            return None
+        return {
+            "device": part.get("device"),
+            "mountpoint": part.get("mountpoint"),
+            "fstype": part.get("fstype"),
+            "total_gib": _bytes_to_gib(part.get("total_bytes")),
+            "used_gib": _bytes_to_gib(part.get("used_bytes")),
+            "free_gib": _bytes_to_gib(part.get("free_bytes")),
+        }
+
+
+class HardwareTempSensor(HomelabMonitorEntity, SensorEntity):
+    """Hardware thermal sensor (CPU, motherboard, NVMe, SATA)."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        sensor_id: str,
+        label: str,
+        category: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_host_device_info())
+        self._sensor_id = sensor_id
+        self._attr_name = f"Temp {label}"
+        icon_map = {
+            "cpu": "mdi:thermometer",
+            "nvme": "mdi:harddisk",
+            "sata": "mdi:harddisk",
+            "motherboard": "mdi:chip",
+        }
+        self._attr_icon = icon_map.get(category, "mdi:thermometer")
+
+    def _find_sensor(self) -> dict[str, Any] | None:
+        for s in ((self.coordinator.data or {}).get("hardware") or {}).get("temperatures") or []:
+            if isinstance(s, dict) and s.get("id") == self._sensor_id:
+                return s
+        return None
+
+    @property
+    def native_value(self) -> float | None:
+        s = self._find_sensor()
+        return _round_or_none(s.get("temp_celsius"), 1) if s else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        s = self._find_sensor()
+        if not s:
+            return None
+        return {
+            "chip": s.get("chip"),
+            "category": s.get("category"),
+            "status": s.get("status"),
+            "warn_celsius": s.get("warn_celsius"),
+            "crit_celsius": s.get("crit_celsius"),
+        }
+
+
+class HardwareFanSensor(HomelabMonitorEntity, SensorEntity):
+    """Hardware fan RPM sensor."""
+
+    _attr_native_unit_of_measurement = REVOLUTIONS_PER_MINUTE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:fan"
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        fan_id: str,
+        label: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_host_device_info())
+        self._fan_id = fan_id
+        self._attr_name = f"Fan {label}"
+
+    @property
+    def native_value(self) -> int | None:
+        for f in ((self.coordinator.data or {}).get("hardware") or {}).get("fans") or []:
+            if isinstance(f, dict) and f.get("id") == self._fan_id:
+                val = f.get("rpm")
+                return int(val) if val is not None else None
+        return None
+
+
+class ProxmoxNodeSensor(HomelabMonitorEntity, SensorEntity):
+    """Metric sensor attached to a Proxmox VE Node device."""
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        node: dict[str, Any],
+        metric_key: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_node_device_info(node)
+        )
+        self._node_name = str(node["node"])
+        self._metric_key = metric_key
+
+        if metric_key == "cpu":
+            self._attr_translation_key = "node_cpu_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:cpu-64-bit"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_usage":
+            self._attr_translation_key = "node_ram_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_used":
+            self._attr_translation_key = "node_ram_used"
+            self._attr_device_class = SensorDeviceClass.DATA_SIZE
+            self._attr_native_unit_of_measurement = UnitOfInformation.GIBIBYTES
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 2
+        elif metric_key == "load_1m":
+            self._attr_translation_key = "node_load_1m"
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:gauge"
+            self._attr_suggested_display_precision = 2
+        elif metric_key == "uptime":
+            self._attr_translation_key = "node_uptime"
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_icon = "mdi:clock-outline"
+
+    @property
+    def native_value(self) -> Any:
+        node = _find_node(self.coordinator.data or {}, self._node_name)
+        if not node:
+            return None
+        if self._metric_key == "cpu":
+            return _round_or_none(node.get("cpu_usage_percent"), 1)
+        if self._metric_key == "ram_usage":
+            return _round_or_none(node.get("mem_usage_percent"), 1)
+        if self._metric_key == "ram_used":
+            return _bytes_to_gib(node.get("mem_used_bytes"))
+        if self._metric_key == "load_1m":
+            return _round_or_none(node.get("load_1m"), 2)
+        if self._metric_key == "uptime":
+            return node.get("uptime_seconds")
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        node = _find_node(self.coordinator.data or {}, self._node_name)
+        if not node:
+            return None
+        if self._metric_key == "ram_usage":
+            return {
+                "total_gib": _bytes_to_gib(node.get("mem_total_bytes")),
+                "used_gib": _bytes_to_gib(node.get("mem_used_bytes")),
+            }
+        if self._metric_key == "cpu":
+            return {
+                "cpu_cores": node.get("cpu_cores"),
+                "pve_version": node.get("pve_version"),
+            }
+        return None
+
+
+class ProxmoxStorageSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox storage pool (local, LVM, ZFS) usage percentage."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:database"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        node: dict[str, Any],
+        storage_name: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_node_device_info(node)
+        )
+        self._node_name = str(node["node"])
+        self._storage_name = storage_name
+        self._attr_name = f"Storage {storage_name}"
+
+    @property
+    def native_value(self) -> float | None:
+        st = _find_storage(self.coordinator.data or {}, self._node_name, self._storage_name)
+        return _round_or_none(st.get("usage_percent"), 1) if st else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        st = _find_storage(self.coordinator.data or {}, self._node_name, self._storage_name)
+        if not st:
+            return None
+        return {
+            "type": st.get("type"),
+            "active": st.get("active"),
+            "content": st.get("content"),
+            "total_gib": _bytes_to_gib(st.get("total_bytes")),
+            "used_gib": _bytes_to_gib(st.get("used_bytes")),
+            "available_gib": _bytes_to_gib(st.get("available_bytes")),
+        }
+
+
+class ProxmoxGuestSensor(HomelabMonitorEntity, SensorEntity):
+    """Metric sensor attached to a Proxmox QEMU VM or LXC Container device."""
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        guest: dict[str, Any],
+        metric_key: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_guest_device_info(guest)
+        )
+        self._node_name = str(guest["node"])
+        self._guest_type = str(guest.get("type", "qemu")).lower()
+        self._vmid = int(guest["vmid"])
+        self._metric_key = metric_key
+
+        if metric_key == "cpu":
+            self._attr_translation_key = "guest_cpu_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:cpu-64-bit"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_usage":
+            self._attr_translation_key = "guest_ram_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_used":
+            self._attr_translation_key = "guest_ram_used"
+            self._attr_device_class = SensorDeviceClass.DATA_SIZE
+            self._attr_native_unit_of_measurement = UnitOfInformation.GIBIBYTES
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 2
+        elif metric_key == "disk_usage":
+            self._attr_translation_key = "guest_disk_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:harddisk"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "uptime":
+            self._attr_translation_key = "guest_uptime"
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_icon = "mdi:clock-outline"
+        elif metric_key == "net_in":
+            self._attr_translation_key = "guest_net_in"
+            self._attr_device_class = SensorDeviceClass.DATA_RATE
+            self._attr_native_unit_of_measurement = UnitOfDataRate.BYTES_PER_SECOND
+            self._attr_suggested_unit_of_measurement = UnitOfDataRate.MEGABYTES_PER_SECOND
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:download-network"
+            self._attr_entity_registry_enabled_default = False
+        elif metric_key == "net_out":
+            self._attr_translation_key = "guest_net_out"
+            self._attr_device_class = SensorDeviceClass.DATA_RATE
+            self._attr_native_unit_of_measurement = UnitOfDataRate.BYTES_PER_SECOND
+            self._attr_suggested_unit_of_measurement = UnitOfDataRate.MEGABYTES_PER_SECOND
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:upload-network"
+            self._attr_entity_registry_enabled_default = False
+
+    @property
+    def native_value(self) -> Any:
+        g = _find_guest(
+            self.coordinator.data or {}, self._node_name, self._guest_type, self._vmid
+        )
+        if not g:
+            return None
+        if self._metric_key == "cpu":
+            return _round_or_none(g.get("cpu_usage_percent"), 1)
+        if self._metric_key == "ram_usage":
+            return _round_or_none(g.get("mem_usage_percent"), 1)
+        if self._metric_key == "ram_used":
+            return _bytes_to_gib(g.get("mem_used_bytes"))
+        if self._metric_key == "disk_usage":
+            return _round_or_none(g.get("disk_usage_percent"), 1)
+        if self._metric_key == "uptime":
+            return g.get("uptime_seconds")
+        if self._metric_key == "net_in":
+            return g.get("net_in_bytes_per_sec")
+        if self._metric_key == "net_out":
+            return g.get("net_out_bytes_per_sec")
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        g = _find_guest(
+            self.coordinator.data or {}, self._node_name, self._guest_type, self._vmid
+        )
+        if not g:
+            return None
+        if self._metric_key == "cpu":
+            return {
+                "vmid": self._vmid,
+                "node": self._node_name,
+                "type": self._guest_type,
+                "vcpus_allocated": g.get("cpu_cores_allocated"),
+                "ips": g.get("ips") or [],
+                "tags": g.get("tags") or [],
+            }
+        if self._metric_key == "ram_usage":
+            return {
+                "allocated_gib": _bytes_to_gib(g.get("mem_allocated_bytes")),
+                "used_gib": _bytes_to_gib(g.get("mem_used_bytes")),
+            }
+        return None
+
+
+class DockerContainerSensor(HomelabMonitorEntity, SensorEntity):
+    """Metric sensor attached to a Docker Container device."""
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        container: dict[str, Any],
+        metric_key: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_docker_device_info(container)
+        )
+        self._container_name = str(container["name"])
+        self._metric_key = metric_key
+
+        if metric_key == "cpu":
+            self._attr_translation_key = "docker_cpu_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:cpu-64-bit"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_used":
+            self._attr_translation_key = "docker_ram_used"
+            self._attr_device_class = SensorDeviceClass.DATA_SIZE
+            self._attr_native_unit_of_measurement = UnitOfInformation.MEBIBYTES
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 1
+        elif metric_key == "ram_usage":
+            self._attr_translation_key = "docker_ram_usage"
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:memory"
+            self._attr_suggested_display_precision = 1
+            self._attr_entity_registry_enabled_default = False
+        elif metric_key == "uptime":
+            self._attr_translation_key = "docker_uptime"
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_icon = "mdi:clock-outline"
+            self._attr_entity_registry_enabled_default = False
+        elif metric_key == "health":
+            self._attr_translation_key = "docker_health"
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_icon = "mdi:heart-pulse"
+
+    @property
+    def native_value(self) -> Any:
+        c = _find_container(self.coordinator.data or {}, self._container_name)
+        if not c:
+            return None
+        if self._metric_key == "cpu":
+            return _round_or_none(c.get("cpu_percent"), 1)
+        if self._metric_key == "ram_used":
+            return _bytes_to_mib(c.get("memory_used_bytes"))
+        if self._metric_key == "ram_usage":
+            return _round_or_none(c.get("memory_percent"), 1)
+        if self._metric_key == "uptime":
+            return c.get("uptime_seconds")
+        if self._metric_key == "health":
+            return c.get("health") or "none"
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        c = _find_container(self.coordinator.data or {}, self._container_name)
+        if not c:
+            return None
+        if self._metric_key == "health":
+            return {
+                "container_id": c.get("id"),
+                "image": c.get("image"),
+                "state": c.get("state"),
+                "status_text": c.get("status_text"),
+            }
+        return None
