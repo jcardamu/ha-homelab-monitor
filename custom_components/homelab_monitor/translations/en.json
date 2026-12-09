@@ -11,7 +11,7 @@
           "scan_interval": "Polling interval (seconds)"
         },
         "data_description": {
-          "url": "Example: http://192.168.1.220:8080 or https://monitor.homelab.ts.net",
+          "url": "Base address of your Homelab Monitor server (IP and port, or domain)",
           "api_key": "Configured in your backend .env / config.yaml",
           "verify_ssl": "Disable only for self-signed HTTPS certificates on LAN/VPN",
           "scan_interval": "How often Home Assistant polls the backend (5-300 s)"
@@ -28,7 +28,7 @@
     "error": {
       "cannot_connect": "Could not connect to the backend. Check URL, network, and SSL setting.",
       "invalid_auth": "Invalid or revoked API Key (HTTP 401/403).",
-      "invalid_url": "Invalid URL. Must start with http:// or https://.",
+      "invalid_url": "Invalid URL. Include the HTTP or HTTPS scheme and host.",
       "unknown": "Unexpected error while validating connection."
     },
     "abort": {

@@ -11,7 +11,7 @@
           "scan_interval": "Intervalo de actualización (segundos)"
         },
         "data_description": {
-          "url": "Ejemplo: http://192.168.1.220:8080 o https://monitor.homelab.ts.net",
+          "url": "Dirección base de tu servidor Homelab Monitor (IP y puerto, o dominio)",
           "api_key": "Configurada en tu .env / config.yaml del backend",
           "verify_ssl": "Desactívalo solo si usas certificados HTTPS autofirmados en LAN/VPN",
           "scan_interval": "Cada cuántos segundos consulta Home Assistant al backend (5-300 s)"
@@ -28,7 +28,7 @@
     "error": {
       "cannot_connect": "No se pudo conectar con el backend. Revisa URL, red y opción SSL.",
       "invalid_auth": "API Key inválida o revocada (HTTP 401/403).",
-      "invalid_url": "URL no válida. Debe empezar por http:// o https://.",
+      "invalid_url": "URL no válida. Incluye el esquema HTTP o HTTPS y el host.",
       "unknown": "Error inesperado al validar la conexión."
     },
     "abort": {

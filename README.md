@@ -1,7 +1,7 @@
 # Homelab Proxmox & Docker Monitor — Home Assistant Integration
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![Validate](https://github.com/OWNER/ha-homelab-monitor/actions/workflows/validate.yml/badge.svg)](https://github.com/OWNER/ha-homelab-monitor/actions/workflows/validate.yml)
+[![Validate](https://github.com/jcardamu/ha-homelab-monitor/actions/workflows/validate.yml/badge.svg)](https://github.com/jcardamu/ha-homelab-monitor/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Integración personalizada 100% asíncrona (`aiohttp` + `DataUpdateCoordinator`) para conectar el **Sistema Integral de Monitorización de Servidor, Docker y Proxmox VE** con **Home Assistant**, configurable completamente desde la interfaz gráfica (**Config Flow + Options Flow**) y lista para **HACS / Home Assistant Marketplace**.
@@ -30,7 +30,7 @@ Integración personalizada 100% asíncrona (`aiohttp` + `DataUpdateCoordinator`)
 
 1. Abre **HACS** en Home Assistant.
 2. Pulsa los tres puntos (`⋮`) arriba a la derecha → **Repositorios personalizados** (*Custom repositories*).
-3. Añade la URL de este repositorio de GitHub (`https://github.com/OWNER/ha-homelab-monitor`) y selecciona categoría **Integration**.
+3. Añade la URL de este repositorio de GitHub (`https://github.com/jcardamu/ha-homelab-monitor`) y selecciona categoría **Integration**.
 4. Busca **Homelab Proxmox & Docker Monitor** en HACS y pulsa **Descargar**.
 5. **Reinicia Home Assistant**.
 
