@@ -14,7 +14,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import HomelabMonitorCoordinator, HomelabMonitorEntity, slug_key
+from .coordinator import (
+    HomelabMonitorCoordinator,
+    HomelabMonitorEntity,
+    is_pbs_enabled,
+    is_proxmox_enabled,
+    slug_key,
+)
 
 
 async def async_setup_entry(
@@ -43,27 +49,27 @@ async def async_setup_entry(
             known_ids.add(temp_uid)
             new_entities.append(HostTempProblemBinarySensor(coordinator, temp_uid))
 
-        # 2. Proxmox Node online connectivity
-        for node in (data.get("proxmox") or {}).get("nodes") or []:
-            if not isinstance(node, dict) or not node.get("node"):
-                continue
-            node_name = str(node["node"])
-            uid = f"{entry_id}_pve_node_{slug_key(node_name)}_online"
-            if uid not in known_ids:
-                known_ids.add(uid)
-                new_entities.append(ProxmoxNodeOnlineBinarySensor(coordinator, uid, node))
+        # 2 & 3. Proxmox VE Node connectivity & Guest running state (only when PVE is enabled)
+        if is_proxmox_enabled(data):
+            for node in (data.get("proxmox") or {}).get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("node"):
+                    continue
+                node_name = str(node["node"])
+                uid = f"{entry_id}_pve_node_{slug_key(node_name)}_online"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(ProxmoxNodeOnlineBinarySensor(coordinator, uid, node))
 
-        # 3. Proxmox Guest (VM / LXC) running state
-        for guest in (data.get("proxmox") or {}).get("guests") or []:
-            if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
-                continue
-            node_name = str(guest["node"])
-            gtype = str(guest.get("type", "qemu")).lower()
-            vmid = int(guest["vmid"])
-            uid = f"{entry_id}_pve_guest_{slug_key(node_name)}_{gtype}_{vmid}_running"
-            if uid not in known_ids:
-                known_ids.add(uid)
-                new_entities.append(ProxmoxGuestRunningBinarySensor(coordinator, uid, guest))
+            for guest in (data.get("proxmox") or {}).get("guests") or []:
+                if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
+                    continue
+                node_name = str(guest["node"])
+                gtype = str(guest.get("type", "qemu")).lower()
+                vmid = int(guest["vmid"])
+                uid = f"{entry_id}_pve_guest_{slug_key(node_name)}_{gtype}_{vmid}_running"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(ProxmoxGuestRunningBinarySensor(coordinator, uid, guest))
 
         # 4. Docker Container running + health problem
         for container in (data.get("docker") or {}).get("containers") or []:
@@ -82,6 +88,23 @@ async def async_setup_entry(
                 new_entities.append(
                     DockerContainerProblemBinarySensor(coordinator, prob_uid, container)
                 )
+
+        # 5. Proxmox Backup Server (PBS) — only when PBS is enabled (status != "disabled")
+        if is_pbs_enabled(data):
+            pbs_online_uid = f"{entry_id}_pbs_online"
+            if pbs_online_uid not in known_ids:
+                known_ids.add(pbs_online_uid)
+                new_entities.append(PbsOnlineBinarySensor(coordinator, pbs_online_uid))
+
+            pbs_smart_uid = f"{entry_id}_pbs_smart_problem"
+            if pbs_smart_uid not in known_ids:
+                known_ids.add(pbs_smart_uid)
+                new_entities.append(PbsSmartProblemBinarySensor(coordinator, pbs_smart_uid))
+
+            pbs_backup_uid = f"{entry_id}_pbs_backup_failure"
+            if pbs_backup_uid not in known_ids:
+                known_ids.add(pbs_backup_uid)
+                new_entities.append(PbsBackupFailureBinarySensor(coordinator, pbs_backup_uid))
 
         if new_entities:
             async_add_entities(new_entities)
@@ -310,3 +333,125 @@ class DockerContainerProblemBinarySensor(HomelabMonitorEntity, BinarySensorEntit
                     or (is_critical and state != "running")
                 )
         return False
+
+
+class PbsOnlineBinarySensor(HomelabMonitorEntity, BinarySensorEntity):
+    """Connectivity state of Proxmox Backup Server."""
+
+    _attr_translation_key = "pbs_online"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_icon = "mdi:backup-restore"
+
+    def __init__(self, coordinator: HomelabMonitorCoordinator, unique_id: str) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+
+    @property
+    def is_on(self) -> bool:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        return str(pbs.get("status", "")).lower() == "ok"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        summary = pbs.get("summary") or {}
+        return {
+            "status": pbs.get("status"),
+            "version": pbs.get("version"),
+            "error": pbs.get("error"),
+            "datastores_total": summary.get("datastores_total", 0),
+            "datastores_active": summary.get("datastores_active", 0),
+        }
+
+
+class PbsSmartProblemBinarySensor(HomelabMonitorEntity, BinarySensorEntity):
+    """Indicates a S.M.A.R.T. health failure or critical disk temperature on PBS."""
+
+    _attr_translation_key = "pbs_smart_problem"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:harddisk-remove"
+
+    def __init__(self, coordinator: HomelabMonitorCoordinator, unique_id: str) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+
+    def _unhealthy_disks(self) -> list[dict[str, Any]]:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        bad: list[dict[str, Any]] = []
+        for disk in pbs.get("disks") or []:
+            if not isinstance(disk, dict):
+                continue
+            health = str(disk.get("health") or "").strip().upper()
+            temp_status = str(disk.get("temp_status") or "").strip().lower()
+            health_bad = bool(health) and health not in ("PASSED", "OK", "UNKNOWN")
+            if health_bad or temp_status == "crit":
+                bad.append(
+                    {
+                        "devpath": disk.get("devpath"),
+                        "model": disk.get("model"),
+                        "health": disk.get("health"),
+                        "temp_celsius": disk.get("temp_celsius"),
+                        "temp_status": disk.get("temp_status"),
+                    }
+                )
+        return bad
+
+    @property
+    def is_on(self) -> bool:
+        if self._unhealthy_disks():
+            return True
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        summary = pbs.get("summary") or {}
+        disks_total = int(summary.get("disks_total", 0) or 0)
+        disks_healthy = int(summary.get("disks_healthy", 0) or 0)
+        return disks_total > 0 and disks_healthy < disks_total
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        summary = pbs.get("summary") or {}
+        return {
+            "disks_total": summary.get("disks_total", 0),
+            "disks_healthy": summary.get("disks_healthy", 0),
+            "max_disk_temp_celsius": summary.get("max_disk_temp_celsius"),
+            "unhealthy_disks": self._unhealthy_disks(),
+        }
+
+
+class PbsBackupFailureBinarySensor(HomelabMonitorEntity, BinarySensorEntity):
+    """Indicates recent failed backup/verify/gc tasks on Proxmox Backup Server."""
+
+    _attr_translation_key = "pbs_backup_failure"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:alert-octagon-outline"
+
+    def __init__(self, coordinator: HomelabMonitorCoordinator, unique_id: str) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+
+    def _failed_tasks(self) -> list[dict[str, Any]]:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        return [
+            {
+                "worker_type": t.get("worker_type"),
+                "worker_id": t.get("worker_id"),
+                "status": t.get("status"),
+                "starttime": t.get("starttime"),
+            }
+            for t in (pbs.get("recent_tasks") or [])
+            if isinstance(t, dict) and t.get("ok") is False
+        ]
+
+    @property
+    def is_on(self) -> bool:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        summary = pbs.get("summary") or {}
+        if int(summary.get("failed_tasks_recent", 0) or 0) > 0:
+            return True
+        return len(self._failed_tasks()) > 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pbs = (self.coordinator.data or {}).get("pbs") or {}
+        summary = pbs.get("summary") or {}
+        return {
+            "failed_tasks_recent": summary.get("failed_tasks_recent", 0),
+            "failed_tasks": self._failed_tasks(),
+        }

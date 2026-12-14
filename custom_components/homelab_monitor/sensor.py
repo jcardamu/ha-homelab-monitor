@@ -27,7 +27,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import HomelabMonitorCoordinator, HomelabMonitorEntity, slug_key
+from .coordinator import (
+    HomelabMonitorCoordinator,
+    HomelabMonitorEntity,
+    is_pbs_enabled,
+    is_proxmox_enabled,
+    slug_key,
+)
 
 BYTES_PER_GIB = 1024.0**3
 BYTES_PER_MIB = 1024.0**2
@@ -98,6 +104,27 @@ def _find_container(data: dict[str, Any], container_name: str) -> dict[str, Any]
         if isinstance(c, dict) and c.get("name") == container_name:
             return c
     return None
+
+
+def _find_pbs_datastore(data: dict[str, Any], store_name: str) -> dict[str, Any] | None:
+    for ds in (data.get("pbs") or {}).get("datastores") or []:
+        if isinstance(ds, dict) and ds.get("store") == store_name:
+            return ds
+    return None
+
+
+def _find_pbs_disk(data: dict[str, Any], devpath: str) -> dict[str, Any] | None:
+    for disk in (data.get("pbs") or {}).get("disks") or []:
+        if isinstance(disk, dict) and disk.get("devpath") == devpath:
+            return disk
+    return None
+
+
+def _short_dev_label(devpath: str) -> str:
+    cleaned = devpath.strip().rstrip("/")
+    if cleaned.startswith("/dev/"):
+        return cleaned[5:]
+    return cleaned or "disk"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -291,6 +318,81 @@ HOST_SENSORS: tuple[HostSensorDescription, ...] = (
     ),
 )
 
+PBS_SENSORS: tuple[HostSensorDescription, ...] = (
+    HostSensorDescription(
+        key="cpu_usage",
+        translation_key="pbs_cpu_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:cpu-64-bit",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("pbs") or {}).get("host") or {}).get("cpu_usage_percent"), 1),
+        attrs_fn=lambda d: {
+            "cpu_cores": ((d.get("pbs") or {}).get("host") or {}).get("cpu_cores"),
+            "cpu_model": ((d.get("pbs") or {}).get("host") or {}).get("cpu_model"),
+            "load_1m": ((d.get("pbs") or {}).get("host") or {}).get("load_1m"),
+            "load_5m": ((d.get("pbs") or {}).get("host") or {}).get("load_5m"),
+            "load_15m": ((d.get("pbs") or {}).get("host") or {}).get("load_15m"),
+            "version": (d.get("pbs") or {}).get("version"),
+        },
+    ),
+    HostSensorDescription(
+        key="ram_usage",
+        translation_key="pbs_ram_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("pbs") or {}).get("host") or {}).get("mem_usage_percent"), 1),
+        attrs_fn=lambda d: {
+            "total_gib": _bytes_to_gib(((d.get("pbs") or {}).get("host") or {}).get("mem_total_bytes")),
+            "used_gib": _bytes_to_gib(((d.get("pbs") or {}).get("host") or {}).get("mem_used_bytes")),
+            "swap_usage_percent": ((d.get("pbs") or {}).get("host") or {}).get("swap_usage_percent"),
+            "root_usage_percent": ((d.get("pbs") or {}).get("host") or {}).get("root_usage_percent"),
+        },
+    ),
+    HostSensorDescription(
+        key="ram_used",
+        translation_key="pbs_ram_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=2,
+        value_fn=lambda d: _bytes_to_gib(((d.get("pbs") or {}).get("host") or {}).get("mem_used_bytes")),
+    ),
+    HostSensorDescription(
+        key="uptime",
+        translation_key="pbs_uptime",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:clock-outline",
+        value_fn=lambda d: ((d.get("pbs") or {}).get("host") or {}).get("uptime_seconds"),
+    ),
+    HostSensorDescription(
+        key="failed_tasks",
+        translation_key="pbs_failed_tasks",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:alert-circle-outline",
+        value_fn=lambda d: ((d.get("pbs") or {}).get("summary") or {}).get("failed_tasks_recent", 0),
+        attrs_fn=lambda d: {
+            "recent_failed_tasks": [
+                {
+                    "worker_type": t.get("worker_type"),
+                    "worker_id": t.get("worker_id"),
+                    "status": t.get("status"),
+                    "starttime": t.get("starttime"),
+                }
+                for t in ((d.get("pbs") or {}).get("recent_tasks") or [])
+                if isinstance(t, dict) and t.get("ok") is False
+            ],
+        },
+    ),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -363,43 +465,43 @@ async def async_setup_entry(
                     )
                 )
 
-        # 5. Proxmox Nodes + Storages
-        for node in (data.get("proxmox") or {}).get("nodes") or []:
-            if not isinstance(node, dict) or not node.get("node"):
-                continue
-            node_name = str(node["node"])
-            for metric_key in ("cpu", "ram_usage", "ram_used", "load_1m", "uptime"):
-                uid = f"{entry_id}_pve_node_{slug_key(node_name)}_{metric_key}"
-                if uid not in known_ids:
-                    known_ids.add(uid)
-                    new_entities.append(
-                        ProxmoxNodeSensor(coordinator, uid, node, metric_key)
-                    )
-            for st in node.get("storages") or []:
-                if not isinstance(st, dict) or not st.get("storage"):
+        # 5 & 6. Proxmox VE Nodes, Storages, QEMU VMs & LXC Containers (only when PVE is enabled)
+        if is_proxmox_enabled(data):
+            for node in (data.get("proxmox") or {}).get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("node"):
                     continue
-                st_name = str(st["storage"])
-                uid = f"{entry_id}_pve_node_{slug_key(node_name)}_st_{slug_key(st_name)}"
-                if uid not in known_ids:
-                    known_ids.add(uid)
-                    new_entities.append(
-                        ProxmoxStorageSensor(coordinator, uid, node, st_name)
-                    )
+                node_name = str(node["node"])
+                for metric_key in ("cpu", "ram_usage", "ram_used", "load_1m", "uptime"):
+                    uid = f"{entry_id}_pve_node_{slug_key(node_name)}_{metric_key}"
+                    if uid not in known_ids:
+                        known_ids.add(uid)
+                        new_entities.append(
+                            ProxmoxNodeSensor(coordinator, uid, node, metric_key)
+                        )
+                for st in node.get("storages") or []:
+                    if not isinstance(st, dict) or not st.get("storage"):
+                        continue
+                    st_name = str(st["storage"])
+                    uid = f"{entry_id}_pve_node_{slug_key(node_name)}_st_{slug_key(st_name)}"
+                    if uid not in known_ids:
+                        known_ids.add(uid)
+                        new_entities.append(
+                            ProxmoxStorageSensor(coordinator, uid, node, st_name)
+                        )
 
-        # 6. Proxmox QEMU VMs & LXC Containers
-        for guest in (data.get("proxmox") or {}).get("guests") or []:
-            if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
-                continue
-            node_name = str(guest["node"])
-            gtype = str(guest.get("type", "qemu")).lower()
-            vmid = int(guest["vmid"])
-            for metric_key in ("cpu", "ram_usage", "ram_used", "disk_usage", "uptime", "net_in", "net_out"):
-                uid = f"{entry_id}_pve_guest_{slug_key(node_name)}_{gtype}_{vmid}_{metric_key}"
-                if uid not in known_ids:
-                    known_ids.add(uid)
-                    new_entities.append(
-                        ProxmoxGuestSensor(coordinator, uid, guest, metric_key)
-                    )
+            for guest in (data.get("proxmox") or {}).get("guests") or []:
+                if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
+                    continue
+                node_name = str(guest["node"])
+                gtype = str(guest.get("type", "qemu")).lower()
+                vmid = int(guest["vmid"])
+                for metric_key in ("cpu", "ram_usage", "ram_used", "disk_usage", "uptime", "net_in", "net_out"):
+                    uid = f"{entry_id}_pve_guest_{slug_key(node_name)}_{gtype}_{vmid}_{metric_key}"
+                    if uid not in known_ids:
+                        known_ids.add(uid)
+                        new_entities.append(
+                            ProxmoxGuestSensor(coordinator, uid, guest, metric_key)
+                        )
 
         # 7. Docker Containers
         for container in (data.get("docker") or {}).get("containers") or []:
@@ -412,6 +514,49 @@ async def async_setup_entry(
                     known_ids.add(uid)
                     new_entities.append(
                         DockerContainerSensor(coordinator, uid, container, metric_key)
+                    )
+
+        # 8. Proxmox Backup Server (PBS) — only when PBS is enabled (status != "disabled")
+        if is_pbs_enabled(data):
+            pbs_data = data.get("pbs") or {}
+            for desc in PBS_SENSORS:
+                uid = f"{entry_id}_pbs_{desc.key}"
+                if uid not in known_ids:
+                    known_ids.add(uid)
+                    new_entities.append(PbsStaticSensor(coordinator, uid, desc))
+
+            for ds in pbs_data.get("datastores") or []:
+                if not isinstance(ds, dict) or not ds.get("store"):
+                    continue
+                store_name = str(ds["store"])
+                usage_uid = f"{entry_id}_pbs_ds_{slug_key(store_name)}"
+                if usage_uid not in known_ids:
+                    known_ids.add(usage_uid)
+                    new_entities.append(
+                        PbsDatastoreUsageSensor(coordinator, usage_uid, store_name)
+                    )
+                dedup_uid = f"{entry_id}_pbs_ds_{slug_key(store_name)}_dedup"
+                if dedup_uid not in known_ids:
+                    known_ids.add(dedup_uid)
+                    new_entities.append(
+                        PbsDatastoreDedupSensor(coordinator, dedup_uid, store_name)
+                    )
+
+            for disk in pbs_data.get("disks") or []:
+                if not isinstance(disk, dict) or not disk.get("devpath"):
+                    continue
+                devpath = str(disk["devpath"])
+                temp_uid = f"{entry_id}_pbs_disk_{slug_key(devpath)}_temp"
+                if temp_uid not in known_ids:
+                    known_ids.add(temp_uid)
+                    new_entities.append(
+                        PbsDiskTempSensor(coordinator, temp_uid, devpath)
+                    )
+                wear_uid = f"{entry_id}_pbs_disk_{slug_key(devpath)}_wearout"
+                if wear_uid not in known_ids:
+                    known_ids.add(wear_uid)
+                    new_entities.append(
+                        PbsDiskWearoutSensor(coordinator, wear_uid, devpath)
                     )
 
         if new_entities:
@@ -916,3 +1061,179 @@ class DockerContainerSensor(HomelabMonitorEntity, SensorEntity):
                 "status_text": c.get("status_text"),
             }
         return None
+
+
+class PbsStaticSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server host/summary sensor driven by PBS_SENSORS."""
+
+    entity_description: HostSensorDescription
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        description: HostSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        return self.entity_description.value_fn(self.coordinator.data or {})
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.attrs_fn is None:
+            return None
+        return self.entity_description.attrs_fn(self.coordinator.data or {})
+
+
+class PbsDatastoreUsageSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server datastore usage percentage."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:database"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        store_name: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self._store_name = store_name
+        self._attr_name = f"Datastore {store_name}"
+
+    @property
+    def native_value(self) -> float | None:
+        ds = _find_pbs_datastore(self.coordinator.data or {}, self._store_name)
+        return _round_or_none(ds.get("usage_percent"), 1) if ds else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        ds = _find_pbs_datastore(self.coordinator.data or {}, self._store_name)
+        if not ds:
+            return None
+        return {
+            "store": ds.get("store"),
+            "total_gib": _bytes_to_gib(ds.get("total_bytes")),
+            "used_gib": _bytes_to_gib(ds.get("used_bytes")),
+            "available_gib": _bytes_to_gib(ds.get("available_bytes")),
+            "dedup_factor": _round_or_none(ds.get("dedup_factor"), 2),
+            "error": ds.get("error"),
+        }
+
+
+class PbsDatastoreDedupSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server datastore deduplication ratio."""
+
+    _attr_native_unit_of_measurement = "x"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:zip-box-outline"
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        store_name: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self._store_name = store_name
+        self._attr_name = f"Datastore {store_name} Dedup"
+
+    @property
+    def native_value(self) -> float | None:
+        ds = _find_pbs_datastore(self.coordinator.data or {}, self._store_name)
+        return _round_or_none(ds.get("dedup_factor"), 2) if ds else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        ds = _find_pbs_datastore(self.coordinator.data or {}, self._store_name)
+        if not ds:
+            return None
+        return {
+            "store": ds.get("store"),
+            "usage_percent": _round_or_none(ds.get("usage_percent"), 1),
+        }
+
+
+class PbsDiskTempSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server physical disk S.M.A.R.T. temperature sensor."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:harddisk"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        devpath: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self._devpath = devpath
+        self._attr_name = f"Disk {_short_dev_label(devpath)} Temperature"
+
+    @property
+    def native_value(self) -> float | None:
+        disk = _find_pbs_disk(self.coordinator.data or {}, self._devpath)
+        return _round_or_none(disk.get("temp_celsius"), 1) if disk else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        disk = _find_pbs_disk(self.coordinator.data or {}, self._devpath)
+        if not disk:
+            return None
+        return {
+            "devpath": disk.get("devpath"),
+            "model": disk.get("model"),
+            "disk_type": disk.get("disk_type"),
+            "size_gib": _bytes_to_gib(disk.get("size_bytes")),
+            "health": disk.get("health"),
+            "wearout_percent": disk.get("wearout_percent"),
+            "temp_status": disk.get("temp_status"),
+        }
+
+
+class PbsDiskWearoutSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server physical disk wearout percentage sensor."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:gauge"
+    _attr_suggested_display_precision = 0
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        devpath: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self._devpath = devpath
+        self._attr_name = f"Disk {_short_dev_label(devpath)} Wearout"
+
+    @property
+    def native_value(self) -> float | None:
+        disk = _find_pbs_disk(self.coordinator.data or {}, self._devpath)
+        return _round_or_none(disk.get("wearout_percent"), 1) if disk else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        disk = _find_pbs_disk(self.coordinator.data or {}, self._devpath)
+        if not disk:
+            return None
+        return {
+            "devpath": disk.get("devpath"),
+            "model": disk.get("model"),
+            "disk_type": disk.get("disk_type"),
+            "health": disk.get("health"),
+            "temp_celsius": disk.get("temp_celsius"),
+            "temp_status": disk.get("temp_status"),
+        }

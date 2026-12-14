@@ -84,7 +84,12 @@
       "docker_ram_used": { "name": "RAM used" },
       "docker_ram_usage": { "name": "RAM usage" },
       "docker_uptime": { "name": "Uptime" },
-      "docker_health": { "name": "Healthcheck" }
+      "docker_health": { "name": "Healthcheck" },
+      "pbs_cpu_usage": { "name": "CPU usage" },
+      "pbs_ram_usage": { "name": "RAM usage" },
+      "pbs_ram_used": { "name": "RAM used" },
+      "pbs_uptime": { "name": "Uptime" },
+      "pbs_failed_tasks": { "name": "Failed tasks" }
     },
     "binary_sensor": {
       "host_health_problem": { "name": "System health" },
@@ -92,7 +97,10 @@
       "node_online": { "name": "Online" },
       "guest_running": { "name": "Running" },
       "docker_running": { "name": "Running" },
-      "docker_problem": { "name": "Health problem" }
+      "docker_problem": { "name": "Health problem" },
+      "pbs_online": { "name": "Online" },
+      "pbs_smart_problem": { "name": "S.M.A.R.T. problem" },
+      "pbs_backup_failure": { "name": "Backup failure" }
     },
     "button": {
       "host_refresh": { "name": "Refresh telemetry" },

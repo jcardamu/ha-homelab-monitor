@@ -44,6 +44,26 @@ def slug_key(value: str) -> str:
     return cleaned or "unknown"
 
 
+def is_proxmox_enabled(data: dict[str, Any] | None) -> bool:
+    """Return True when Proxmox VE telemetry is enabled (status != 'disabled')."""
+    if not isinstance(data, dict):
+        return False
+    proxmox = data.get("proxmox")
+    if not isinstance(proxmox, dict):
+        return False
+    return str(proxmox.get("status", "disabled")).lower() != "disabled"
+
+
+def is_pbs_enabled(data: dict[str, Any] | None) -> bool:
+    """Return True when Proxmox Backup Server telemetry is enabled (status != 'disabled')."""
+    if not isinstance(data, dict):
+        return False
+    pbs = data.get("pbs")
+    if not isinstance(pbs, dict):
+        return False
+    return str(pbs.get("status", "disabled")).lower() != "disabled"
+
+
 class HomelabMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinates periodic async polling and Home Assistant alert event firing."""
 
@@ -183,6 +203,9 @@ class HomelabMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             f"{self.config_entry.entry_id}_docker_{slug_key(container_name)}",
         )
 
+    def pbs_device_identifier(self) -> tuple[str, str]:
+        return (DOMAIN, f"{self.config_entry.entry_id}_pbs")
+
     def build_host_device_info(self) -> DeviceInfo:
         data = self.data or {}
         host = data.get("host") or {}
@@ -232,6 +255,19 @@ class HomelabMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=f"Docker {cname}",
             manufacturer="Docker",
             model=image,
+            via_device=self.host_device_identifier(),
+            configuration_url=self.client.base_url,
+        )
+
+    def build_pbs_device_info(self) -> DeviceInfo:
+        pbs = (self.data or {}).get("pbs") or {}
+        pbs_ver = pbs.get("version")
+        return DeviceInfo(
+            identifiers={self.pbs_device_identifier()},
+            name="Proxmox Backup Server",
+            manufacturer="Proxmox",
+            model="Proxmox Backup Server",
+            sw_version=str(pbs_ver) if pbs_ver else None,
             via_device=self.host_device_identifier(),
             configuration_url=self.client.base_url,
         )

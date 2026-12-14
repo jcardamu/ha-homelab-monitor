@@ -13,7 +13,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import HomelabMonitorActionError, HomelabMonitorError
 from .const import DOMAIN, PROTECTED_DEFAULT_CONTAINERS
-from .coordinator import HomelabMonitorCoordinator, HomelabMonitorEntity, slug_key
+from .coordinator import (
+    HomelabMonitorCoordinator,
+    HomelabMonitorEntity,
+    is_proxmox_enabled,
+    slug_key,
+)
 
 
 async def async_setup_entry(
@@ -48,8 +53,8 @@ async def async_setup_entry(
             known_ids.add(refresh_uid)
             new_entities.append(HostRefreshButton(coordinator, refresh_uid))
 
-        # 2. Proxmox VM / LXC buttons (Start, Reboot, Shutdown)
-        if allow_proxmox:
+        # 2. Proxmox VM / LXC buttons (Start, Reboot, Shutdown) — only when PVE is enabled
+        if allow_proxmox and is_proxmox_enabled(data):
             for guest in (data.get("proxmox") or {}).get("guests") or []:
                 if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
                     continue
