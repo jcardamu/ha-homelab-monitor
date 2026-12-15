@@ -85,6 +85,18 @@ def _find_storage(
     return None
 
 
+def _find_proxmox_disk(
+    data: dict[str, Any], node_name: str, devpath: str
+) -> dict[str, Any] | None:
+    node = _find_node(data, node_name)
+    if not node:
+        return None
+    for disk in node.get("disks") or []:
+        if isinstance(disk, dict) and disk.get("devpath") == devpath:
+            return disk
+    return None
+
+
 def _find_guest(
     data: dict[str, Any], node_name: str, guest_type: str, vmid: int
 ) -> dict[str, Any] | None:
@@ -476,6 +488,18 @@ PBS_SENSORS: tuple[HostSensorDescription, ...] = (
             ],
         },
     ),
+    HostSensorDescription(
+        key="disk_temp",
+        translation_key="pbs_disk_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:thermometer",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(
+            ((d.get("pbs") or {}).get("summary") or {}).get("max_disk_temp_celsius"), 1
+        ),
+    ),
 )
 
 
@@ -582,6 +606,23 @@ async def async_setup_entry(
                                     coordinator, space_uid, node, st_name, space_key
                                 )
                             )
+                    if st.get("temp_celsius") is not None:
+                        temp_uid = f"{uid}_temp"
+                        if temp_uid not in known_ids:
+                            known_ids.add(temp_uid)
+                            new_entities.append(
+                                ProxmoxStorageTempSensor(coordinator, temp_uid, node, st_name)
+                            )
+                for disk in node.get("disks") or []:
+                    if not isinstance(disk, dict) or not disk.get("devpath"):
+                        continue
+                    devpath = str(disk["devpath"])
+                    disk_uid = f"{entry_id}_pve_node_{slug_key(node_name)}_disk_{slug_key(devpath)}_temp"
+                    if disk_uid not in known_ids:
+                        known_ids.add(disk_uid)
+                        new_entities.append(
+                            ProxmoxDiskTempSensor(coordinator, disk_uid, node, devpath)
+                        )
 
             for guest in (data.get("proxmox") or {}).get("guests") or []:
                 if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
@@ -1014,6 +1055,86 @@ class ProxmoxStorageSpaceSensor(HomelabMonitorEntity, SensorEntity):
             return None
         field = "used_bytes" if self._metric_key == "used" else "available_bytes"
         return _bytes_to_gib(st.get(field))
+
+
+class ProxmoxStorageTempSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox storage backing-disk S.M.A.R.T. temperature sensor."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:thermometer"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        node: dict[str, Any],
+        storage_name: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_node_device_info(node)
+        )
+        self._node_name = str(node["node"])
+        self._storage_name = storage_name
+        self._attr_name = f"Storage {storage_name} Temperature"
+
+    @property
+    def native_value(self) -> float | None:
+        st = _find_storage(self.coordinator.data or {}, self._node_name, self._storage_name)
+        return _round_or_none(st.get("temp_celsius"), 1) if st else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        st = _find_storage(self.coordinator.data or {}, self._node_name, self._storage_name)
+        if not st:
+            return None
+        return {"backing_disk": st.get("backing_disk")}
+
+
+class ProxmoxDiskTempSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox physical disk S.M.A.R.T. temperature sensor."""
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:harddisk"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        node: dict[str, Any],
+        devpath: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_node_device_info(node)
+        )
+        self._node_name = str(node["node"])
+        self._devpath = devpath
+        self._attr_name = f"Disk {_short_dev_label(devpath)} Temperature"
+
+    @property
+    def native_value(self) -> float | None:
+        disk = _find_proxmox_disk(self.coordinator.data or {}, self._node_name, self._devpath)
+        return _round_or_none(disk.get("temp_celsius"), 1) if disk else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        disk = _find_proxmox_disk(self.coordinator.data or {}, self._node_name, self._devpath)
+        if not disk:
+            return None
+        return {
+            "devpath": disk.get("devpath"),
+            "model": disk.get("model"),
+            "disk_type": disk.get("disk_type"),
+            "size_gib": _bytes_to_gib(disk.get("size_bytes")),
+            "health": disk.get("health"),
+            "wearout_percent": disk.get("wearout_percent"),
+            "used": disk.get("used"),
+        }
 
 
 class ProxmoxGuestSensor(HomelabMonitorEntity, SensorEntity):

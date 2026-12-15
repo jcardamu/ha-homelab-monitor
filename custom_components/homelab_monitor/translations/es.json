@@ -96,7 +96,8 @@
       "pbs_root_used": { "name": "Disco raíz usado" },
       "pbs_root_available": { "name": "Disco raíz libre" },
       "pbs_uptime": { "name": "Tiempo encendido" },
-      "pbs_failed_tasks": { "name": "Tareas fallidas" }
+      "pbs_failed_tasks": { "name": "Tareas fallidas" },
+      "pbs_disk_temp": { "name": "Temperatura disco" }
     },
     "binary_sensor": {
       "host_health_problem": { "name": "Salud del sistema" },

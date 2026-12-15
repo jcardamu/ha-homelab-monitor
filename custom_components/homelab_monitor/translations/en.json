@@ -96,7 +96,8 @@
       "pbs_root_used": { "name": "Root disk used" },
       "pbs_root_available": { "name": "Root disk available" },
       "pbs_uptime": { "name": "Uptime" },
-      "pbs_failed_tasks": { "name": "Failed tasks" }
+      "pbs_failed_tasks": { "name": "Failed tasks" },
+      "pbs_disk_temp": { "name": "Disk temperature" }
     },
     "binary_sensor": {
       "host_health_problem": { "name": "System health" },
