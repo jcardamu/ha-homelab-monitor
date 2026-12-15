@@ -127,6 +127,26 @@ def _short_dev_label(devpath: str) -> str:
     return cleaned or "disk"
 
 
+def _max_category_temp(data: dict[str, Any], category: str) -> float | None:
+    vals = [
+        float(s["temp_celsius"])
+        for s in ((data.get("hardware") or {}).get("temperatures") or [])
+        if isinstance(s, dict)
+        and s.get("category") == category
+        and s.get("temp_celsius") is not None
+    ]
+    return round(max(vals), 1) if vals else None
+
+
+def _sub_bytes_to_gib(total: Any, used: Any) -> float | None:
+    if total is None or used is None:
+        return None
+    try:
+        return round(max(0.0, float(total) - float(used)) / BYTES_PER_GIB, 2)
+    except (ValueError, TypeError):
+        return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class HostSensorDescription(SensorEntityDescription):
     """Describes a Host-level sensor."""
@@ -316,6 +336,26 @@ HOST_SENSORS: tuple[HostSensorDescription, ...] = (
             "overall_status": ((d.get("hardware") or {}).get("summary") or {}).get("overall_status"),
         },
     ),
+    HostSensorDescription(
+        key="motherboard_temp",
+        translation_key="host_motherboard_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:chip",
+        suggested_display_precision=1,
+        value_fn=lambda d: _max_category_temp(d, "motherboard"),
+    ),
+    HostSensorDescription(
+        key="nvme_temp",
+        translation_key="host_nvme_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=1,
+        value_fn=lambda d: _max_category_temp(d, "nvme"),
+    ),
 )
 
 PBS_SENSORS: tuple[HostSensorDescription, ...] = (
@@ -360,6 +400,51 @@ PBS_SENSORS: tuple[HostSensorDescription, ...] = (
         icon="mdi:memory",
         suggested_display_precision=2,
         value_fn=lambda d: _bytes_to_gib(((d.get("pbs") or {}).get("host") or {}).get("mem_used_bytes")),
+    ),
+    HostSensorDescription(
+        key="ram_available",
+        translation_key="pbs_ram_available",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        suggested_display_precision=2,
+        value_fn=lambda d: _sub_bytes_to_gib(
+            ((d.get("pbs") or {}).get("host") or {}).get("mem_total_bytes"),
+            ((d.get("pbs") or {}).get("host") or {}).get("mem_used_bytes"),
+        ),
+    ),
+    HostSensorDescription(
+        key="root_usage",
+        translation_key="pbs_root_usage",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(((d.get("pbs") or {}).get("host") or {}).get("root_usage_percent"), 1),
+    ),
+    HostSensorDescription(
+        key="root_used",
+        translation_key="pbs_root_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=2,
+        value_fn=lambda d: _bytes_to_gib(((d.get("pbs") or {}).get("host") or {}).get("root_used_bytes")),
+    ),
+    HostSensorDescription(
+        key="root_available",
+        translation_key="pbs_root_available",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        suggested_display_precision=2,
+        value_fn=lambda d: _sub_bytes_to_gib(
+            ((d.get("pbs") or {}).get("host") or {}).get("root_total_bytes"),
+            ((d.get("pbs") or {}).get("host") or {}).get("root_used_bytes"),
+        ),
     ),
     HostSensorDescription(
         key="uptime",
@@ -471,7 +556,7 @@ async def async_setup_entry(
                 if not isinstance(node, dict) or not node.get("node"):
                     continue
                 node_name = str(node["node"])
-                for metric_key in ("cpu", "ram_usage", "ram_used", "load_1m", "uptime"):
+                for metric_key in ("cpu", "ram_usage", "ram_used", "load_1m", "uptime", "storages_count"):
                     uid = f"{entry_id}_pve_node_{slug_key(node_name)}_{metric_key}"
                     if uid not in known_ids:
                         known_ids.add(uid)
@@ -488,6 +573,15 @@ async def async_setup_entry(
                         new_entities.append(
                             ProxmoxStorageSensor(coordinator, uid, node, st_name)
                         )
+                    for space_key in ("used", "available"):
+                        space_uid = f"{uid}_{space_key}"
+                        if space_uid not in known_ids:
+                            known_ids.add(space_uid)
+                            new_entities.append(
+                                ProxmoxStorageSpaceSensor(
+                                    coordinator, space_uid, node, st_name, space_key
+                                )
+                            )
 
             for guest in (data.get("proxmox") or {}).get("guests") or []:
                 if not isinstance(guest, dict) or not guest.get("node") or not guest.get("vmid"):
@@ -535,6 +629,15 @@ async def async_setup_entry(
                     new_entities.append(
                         PbsDatastoreUsageSensor(coordinator, usage_uid, store_name)
                     )
+                for space_key in ("used", "available"):
+                    space_uid = f"{usage_uid}_{space_key}"
+                    if space_uid not in known_ids:
+                        known_ids.add(space_uid)
+                        new_entities.append(
+                            PbsDatastoreSpaceSensor(
+                                coordinator, space_uid, store_name, space_key
+                            )
+                        )
                 dedup_uid = f"{entry_id}_pbs_ds_{slug_key(store_name)}_dedup"
                 if dedup_uid not in known_ids:
                     known_ids.add(dedup_uid)
@@ -790,6 +893,10 @@ class ProxmoxNodeSensor(HomelabMonitorEntity, SensorEntity):
             self._attr_state_class = SensorStateClass.TOTAL_INCREASING
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_icon = "mdi:clock-outline"
+        elif metric_key == "storages_count":
+            self._attr_translation_key = "node_storages_count"
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_icon = "mdi:harddisk"
 
     @property
     def native_value(self) -> Any:
@@ -806,6 +913,12 @@ class ProxmoxNodeSensor(HomelabMonitorEntity, SensorEntity):
             return _round_or_none(node.get("load_1m"), 2)
         if self._metric_key == "uptime":
             return node.get("uptime_seconds")
+        if self._metric_key == "storages_count":
+            return sum(
+                1
+                for st in (node.get("storages") or [])
+                if isinstance(st, dict) and st.get("active", True)
+            )
         return None
 
     @property
@@ -866,6 +979,41 @@ class ProxmoxStorageSensor(HomelabMonitorEntity, SensorEntity):
             "used_gib": _bytes_to_gib(st.get("used_bytes")),
             "available_gib": _bytes_to_gib(st.get("available_bytes")),
         }
+
+
+class ProxmoxStorageSpaceSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox storage pool used or available GiB."""
+
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.GIBIBYTES
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:harddisk"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        node: dict[str, Any],
+        storage_name: str,
+        metric_key: str,
+    ) -> None:
+        super().__init__(
+            coordinator, unique_id, coordinator.build_proxmox_node_device_info(node)
+        )
+        self._node_name = str(node["node"])
+        self._storage_name = storage_name
+        self._metric_key = metric_key
+        label = "Used" if metric_key == "used" else "Available"
+        self._attr_name = f"Storage {storage_name} {label}"
+
+    @property
+    def native_value(self) -> float | None:
+        st = _find_storage(self.coordinator.data or {}, self._node_name, self._storage_name)
+        if not st:
+            return None
+        field = "used_bytes" if self._metric_key == "used" else "available_bytes"
+        return _bytes_to_gib(st.get(field))
 
 
 class ProxmoxGuestSensor(HomelabMonitorEntity, SensorEntity):
@@ -1124,6 +1272,37 @@ class PbsDatastoreUsageSensor(HomelabMonitorEntity, SensorEntity):
             "dedup_factor": _round_or_none(ds.get("dedup_factor"), 2),
             "error": ds.get("error"),
         }
+
+
+class PbsDatastoreSpaceSensor(HomelabMonitorEntity, SensorEntity):
+    """Proxmox Backup Server datastore used or available GiB."""
+
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.GIBIBYTES
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:database"
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: HomelabMonitorCoordinator,
+        unique_id: str,
+        store_name: str,
+        metric_key: str,
+    ) -> None:
+        super().__init__(coordinator, unique_id, coordinator.build_pbs_device_info())
+        self._store_name = store_name
+        self._metric_key = metric_key
+        label = "Used" if metric_key == "used" else "Available"
+        self._attr_name = f"Datastore {store_name} {label}"
+
+    @property
+    def native_value(self) -> float | None:
+        ds = _find_pbs_datastore(self.coordinator.data or {}, self._store_name)
+        if not ds:
+            return None
+        field = "used_bytes" if self._metric_key == "used" else "available_bytes"
+        return _bytes_to_gib(ds.get(field))
 
 
 class PbsDatastoreDedupSensor(HomelabMonitorEntity, SensorEntity):
