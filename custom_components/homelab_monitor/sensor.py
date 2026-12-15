@@ -500,6 +500,31 @@ PBS_SENSORS: tuple[HostSensorDescription, ...] = (
             ((d.get("pbs") or {}).get("summary") or {}).get("max_disk_temp_celsius"), 1
         ),
     ),
+    HostSensorDescription(
+        key="cpu_temp",
+        translation_key="pbs_cpu_temp",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:thermometer",
+        suggested_display_precision=1,
+        value_fn=lambda d: _round_or_none(
+            ((d.get("pbs") or {}).get("host") or {}).get("cpu_temp_celsius"), 1
+        ),
+    ),
+)
+
+PBS_CHIPSET_TEMP_DESC = HostSensorDescription(
+    key="chipset_temp",
+    translation_key="pbs_chipset_temp",
+    device_class=SensorDeviceClass.TEMPERATURE,
+    native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+    state_class=SensorStateClass.MEASUREMENT,
+    icon="mdi:chip",
+    suggested_display_precision=1,
+    value_fn=lambda d: _round_or_none(
+        ((d.get("pbs") or {}).get("host") or {}).get("motherboard_temp_celsius"), 1
+    ),
 )
 
 
@@ -659,6 +684,13 @@ async def async_setup_entry(
                 if uid not in known_ids:
                     known_ids.add(uid)
                     new_entities.append(PbsStaticSensor(coordinator, uid, desc))
+            if (pbs_data.get("host") or {}).get("motherboard_temp_celsius") is not None:
+                chipset_uid = f"{entry_id}_pbs_{PBS_CHIPSET_TEMP_DESC.key}"
+                if chipset_uid not in known_ids:
+                    known_ids.add(chipset_uid)
+                    new_entities.append(
+                        PbsStaticSensor(coordinator, chipset_uid, PBS_CHIPSET_TEMP_DESC)
+                    )
 
             for ds in pbs_data.get("datastores") or []:
                 if not isinstance(ds, dict) or not ds.get("store"):

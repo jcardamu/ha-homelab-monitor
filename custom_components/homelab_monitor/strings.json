@@ -97,7 +97,9 @@
       "pbs_root_available": { "name": "Root disk available" },
       "pbs_uptime": { "name": "Uptime" },
       "pbs_failed_tasks": { "name": "Failed tasks" },
-      "pbs_disk_temp": { "name": "Disk temperature" }
+      "pbs_disk_temp": { "name": "Disk temperature" },
+      "pbs_cpu_temp": { "name": "CPU temperature" },
+      "pbs_chipset_temp": { "name": "Chipset temperature" }
     },
     "binary_sensor": {
       "host_health_problem": { "name": "System health" },
